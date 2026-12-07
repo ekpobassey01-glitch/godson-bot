@@ -44,7 +44,6 @@ def deriv_thread():
     while True:
         try:
             logger.info("Trying Deriv plain connection...")
-            # NO extra headers - Deriv rejects them with 400
             ws = websocket.create_connection(DERIV_URL, timeout=15)
             if DERIV_TOKEN:
                 ws.send(json.dumps({"authorize": DERIV_TOKEN}))
@@ -66,40 +65,46 @@ threading.Thread(target=deriv_thread, daemon=True).start()
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "👋 Welcome to *Godson Signals Bot*\n\n"
+        "👋 Welcome to Godson Signals Bot\n\n"
         "Commands:\n"
         "/start - Show this menu\n"
         "/price - Get live Volatility 100 price\n"
         "/signal - Get a signal\n\n"
-        "Bot is Live ✅",
-        parse_mode="Markdown"
+        "Bot is Live ✅"
     )
 
 async def price(update: Update, context: ContextTypes.DEFAULT_TYPE):
     p = latest_price["R_100"]
     src = latest_price["source"]
-    await update.message.reply_text(f"📊 *Volatility 100:* `{p}`\nSource: {src}", parse_mode="Markdown")
+    await update.message.reply_text(f"📊 Volatility 100: {p}\nSource: {src}")
 
-async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    p = latest_price["R_100"]
-    if latest_price["source"] == "fallback":
-        p = round(p + random.uniform(-2, 2), 2)
-        latest_price["R_100"] = p
-    direction = "CALL 🔼" if int(p * 100) % 2 == 0 else "PUT 🔽"
-    await update.message.reply_text(
-        f"🎯 *GODSON SIGNAL*\n\n"
-        f"Asset: Volatility 100 (R_100)\n"
-        f"Price: `{p}`\n"
-        f"Direction: *{direction}*\n"
-        f"Duration: 1 min",
-        parse_mode="Markdown"
-    )
+async def signal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        logger.info("SIGNAL command received")
+        p = float(latest_price["R_100"])
+        if latest_price["source"] == "fallback":
+            p = round(p + random.uniform(-2, 2), 2)
+            latest_price["R_100"] = p
+        # Simple logic: even = CALL, odd = PUT
+        direction = "CALL UP" if int(p) % 2 == 0 else "PUT DOWN"
+        msg = (
+            "🎯 GODSON SIGNAL\n\n"
+            f"Asset: Volatility 100 (R_100)\n"
+            f"Price: {p}\n"
+            f"Direction: {direction}\n"
+            f"Duration: 1 min"
+        )
+        await update.message.reply_text(msg)
+        logger.info(f"Signal sent: {direction} at {p}")
+    except Exception as e:
+        logger.error(f"Signal handler crashed: {e}")
+        await update.message.reply_text("⚠️ Signal error, try again. Error logged.")
 
 async def main():
     app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("price", price))
-    app.add_handler(CommandHandler("signal", signal))
+    app.add_handler(CommandHandler("signal", signal_cmd))
     logger.info("Godson Signals Bot Started...")
     await app.initialize()
     await app.start()
