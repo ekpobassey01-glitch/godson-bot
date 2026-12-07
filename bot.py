@@ -7,7 +7,7 @@ import time
 import random
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-import websocket  # websocket-client - Deriv accepts this, not 'websockets'
+import websocket
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
 
@@ -20,7 +20,6 @@ DERIV_TOKEN = os.environ.get("DERIV_TOKEN")
 if not TELEGRAM_BOT_TOKEN:
     raise SystemExit("TELEGRAM_BOT_TOKEN is missing in Render!")
 
-# ---------- FAKE WEB SERVER FOR RENDER FREE ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -38,22 +37,15 @@ def _run_health_server():
 
 threading.Thread(target=_run_health_server, daemon=True).start()
 
-# ---------- DERIV WITH websocket-client ----------
-latest_price = {"R_100": 0.0, "source": "waiting"}
+latest_price = {"R_100": 1250.0, "source": "fallback"}
 DERIV_URL = "wss://ws.binaryws.com/websockets/v3?app_id=1089"
 
 def deriv_thread():
     while True:
         try:
-            logger.info(f"Trying Deriv with websocket-client: {DERIV_URL}")
-            ws = websocket.create_connection(
-                DERIV_URL,
-                header=[
-                    "Origin: https://app.deriv.com",
-                    "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                ],
-                timeout=15,
-            )
+            logger.info("Trying Deriv plain connection...")
+            # NO extra headers - Deriv rejects them with 400
+            ws = websocket.create_connection(DERIV_URL, timeout=15)
             if DERIV_TOKEN:
                 ws.send(json.dumps({"authorize": DERIV_TOKEN}))
                 auth = ws.recv()
@@ -67,16 +59,11 @@ def deriv_thread():
                     latest_price["R_100"] = float(data["tick"]["quote"])
                     latest_price["source"] = "deriv-live"
         except Exception as e:
-            logger.error(f"Deriv failed: {e} - retry in 5s, using fallback price")
-            # Fallback so /signal still works even if Deriv blocks Render
-            if latest_price["R_100"] == 0:
-                latest_price["R_100"] = 1250.0
-                latest_price["source"] = "fallback"
-            time.sleep(5)
+            logger.error(f"Deriv failed, using fallback: {e}")
+            time.sleep(10)
 
 threading.Thread(target=deriv_thread, daemon=True).start()
 
-# ---------- TELEGRAM ----------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "👋 Welcome to *Godson Signals Bot*\n\n"
@@ -95,10 +82,9 @@ async def price(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     p = latest_price["R_100"]
-    # Small random walk for fallback so signals change
     if latest_price["source"] == "fallback":
-        p = p + random.uniform(-2, 2)
-        latest_price["R_100"] = round(p, 2)
+        p = round(p + random.uniform(-2, 2), 2)
+        latest_price["R_100"] = p
     direction = "CALL 🔼" if int(p * 100) % 2 == 0 else "PUT 🔽"
     await update.message.reply_text(
         f"🎯 *GODSON SIGNAL*\n\n"
