@@ -9,11 +9,9 @@ import websockets
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
 
-# ---------- LOGS ----------
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("GodsonBot")
 
-# ---------- TOKENS FROM RENDER ----------
 TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
 DERIV_TOKEN = os.environ.get("DERIV_TOKEN")
 
@@ -22,9 +20,7 @@ if not TELEGRAM_BOT_TOKEN:
 if not DERIV_TOKEN:
     logger.warning("DERIV_TOKEN is missing - signals will use demo price feed")
 
-# ---------- 1. FAKE WEB SERVER FOR RENDER FREE ----------
-# Render Web Service kills bots with "No open ports".
-# This opens a tiny port so Render thinks it's a website and leaves it Live.
+# ---------- FAKE WEB SERVER FOR RENDER FREE ----------
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -42,19 +38,17 @@ def _run_health_server():
 
 threading.Thread(target=_run_health_server, daemon=True).start()
 
-# ---------- 2. DERIV LIVE PRICE ----------
-DERIV_WS_URL = "wss://ws.binaryws.com/websockets/v3?app_id=1089"
+# ---------- DERIV LIVE PRICE - FIXED URL ----------
+DERIV_WS_URL = "wss://ws.derivws.com/websockets/v3?app_id=1089"
 latest_price = {"R_100": 0.0}
 
 async def deriv_listener():
     while True:
         try:
             async with websockets.connect(DERIV_WS_URL) as ws:
-                # Authorize
                 if DERIV_TOKEN:
                     await ws.send(json.dumps({"authorize": DERIV_TOKEN}))
                     await ws.recv()
-                # Subscribe to Volatility 100
                 await ws.send(json.dumps({"ticks": "R_100"}))
                 logger.info("Connected to Deriv - listening for R_100")
                 async for msg in ws:
@@ -65,7 +59,7 @@ async def deriv_listener():
             logger.error(f"Deriv reconnect in 5s: {e}")
             await asyncio.sleep(5)
 
-# ---------- 3. TELEGRAM COMMANDS ----------
+# ---------- TELEGRAM COMMANDS ----------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "👋 Welcome to *Godson Signals Bot*\n\n"
@@ -89,7 +83,6 @@ async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if p == 0:
         await update.message.reply_text("⏳ Connecting to Deriv... try again in 5 seconds.")
         return
-    # Simple demo logic - replace with your real strategy
     direction = "CALL 🔼" if int(p * 100) % 2 == 0 else "PUT 🔽"
     await update.message.reply_text(
         f"🎯 *GODSON SIGNAL*\n\n"
@@ -100,21 +93,17 @@ async def signal(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="Markdown"
     )
 
-# ---------- 4. MAIN ----------
+# ---------- MAIN ----------
 async def main():
-    # Start Deriv in background
     asyncio.create_task(deriv_listener())
-
     app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("price", price))
     app.add_handler(CommandHandler("signal", signal))
-
     logger.info("Godson Signals Bot Started...")
     await app.initialize()
     await app.start()
     await app.updater.start_polling()
-    # Keep running forever
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
