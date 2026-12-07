@@ -19,7 +19,6 @@ DERIV_TOKEN = os.environ.get("DERIV_TOKEN")
 if not TELEGRAM_BOT_TOKEN:
     raise SystemExit("TELEGRAM_BOT_TOKEN missing!")
 
-# --- Health server for Render ---
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200); self.end_headers(); self.wfile.write(b"Godson Bot Live")
@@ -31,7 +30,6 @@ def _run_health():
     except Exception as e: logger.error(f"Health: {e}")
 threading.Thread(target=_run_health, daemon=True).start()
 
-# --- 3. MORE ASSETS ---
 ASSETS = {
     "R_100": "Volatility 100",
     "R_75": "Volatility 75",
@@ -42,8 +40,8 @@ ASSETS = {
 prices = {k: 1000.0 + random.uniform(100, 500) for k in ASSETS}
 sources = {k: "fallback" for k in ASSETS}
 chat_ids = set()
+app_ref = None
 
-# --- 1. REAL DERIV - tries 3 servers ---
 DERIV_URLS = [
     "wss://ws.binaryws.com/websockets/v3?app_id=1089",
     "wss://ws.derivws.com/websockets/v3?app_id=1089",
@@ -61,10 +59,9 @@ def deriv_thread():
             if DERIV_TOKEN:
                 ws.send(json.dumps({"authorize": DERIV_TOKEN}))
                 logger.info(f"Deriv auth: {ws.recv()[:120]}")
-            # Subscribe to ALL assets at once
             for sym in ASSETS:
                 ws.send(json.dumps({"ticks": sym}))
-            logger.info("Deriv connected - all assets subscribed")
+            logger.info("Deriv connected - all assets")
             while True:
                 data = json.loads(ws.recv())
                 if "tick" in data:
@@ -83,7 +80,7 @@ def make_signal(symbol):
     if sources[symbol] == "fallback":
         p = round(p + random.uniform(-2, 2), 2)
         prices[symbol] = p
-    direction = "CALL UP 📈" if int(p) % 2 == 0 else "PUT DOWN 📉"
+    direction = "CALL UP" if int(p) % 2 == 0 else "PUT DOWN"
     return (
         f"🎯 GODSON SIGNAL\n\n"
         f"Asset: {ASSETS[symbol]} ({symbol})\n"
@@ -93,7 +90,6 @@ def make_signal(symbol):
         f"Source: {sources[symbol]}"
     )
 
-# --- Commands ---
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_ids.add(update.effective_chat.id)
     await update.message.reply_text(
@@ -108,7 +104,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/crash - Signal for Crash 1000\n"
         "/assets - List assets\n"
         "/stopauto - Stop auto-signals\n\n"
-        "✅ Auto-signals ON - you will get a signal every 5 mins"
+        "✅ Auto-signals ON - signal every 5 mins"
     )
 
 async def price_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -126,7 +122,7 @@ async def signal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try: await update.message.reply_text(make_signal("R_100"))
     except Exception as e: await update.message.reply_text(f"Signal error: {e}")
 
-async def signal_generic(symbol):
+def make_handler(symbol):
     async def h(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(make_signal(symbol))
     return h
@@ -135,34 +131,40 @@ async def stopauto(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_ids.discard(update.effective_chat.id)
     await update.message.reply_text("🛑 Auto-signals OFF. Use /start to turn back on.")
 
-# --- 2. AUTO-SIGNALS every 5 mins ---
-async def auto_job(context: ContextTypes.DEFAULT_TYPE):
-    if not chat_ids:
-        return
-    # Rotate assets: R_100 -> R_75 -> R_50 -> BOOM -> CRASH
+# Auto-signals WITHOUT job_queue - plain asyncio loop
+async def auto_loop():
+    await asyncio.sleep(60)
+    counter = 0
     symbols = list(ASSETS.keys())
-    idx = int(time.time() // 300) % len(symbols)
-    sym = symbols[idx]
-    msg = "⏰ AUTO SIGNAL (5 min)\n\n" + make_signal(sym)
-    for cid in list(chat_ids):
-        try: await context.bot.send_message(chat_id=cid, text=msg)
-        except Exception as e: logger.error(f"Auto send fail {cid}: {e}")
+    while True:
+        try:
+            if chat_ids and app_ref:
+                sym = symbols[counter % len(symbols)]
+                counter += 1
+                msg = "⏰ AUTO SIGNAL (5 min)\n\n" + make_signal(sym)
+                for cid in list(chat_ids):
+                    try: await app_ref.bot.send_message(chat_id=cid, text=msg)
+                    except Exception as e: logger.error(f"Auto fail {cid}: {e}")
+        except Exception as e:
+            logger.error(f"Auto loop error: {e}")
+        await asyncio.sleep(300)
 
 async def main():
+    global app_ref
     app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
+    app_ref = app
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("price", price_cmd))
     app.add_handler(CommandHandler("assets", assets_cmd))
     app.add_handler(CommandHandler("signal", signal_cmd))
-    app.add_handler(CommandHandler("signal75", await signal_generic("R_75")))
-    app.add_handler(CommandHandler("signal50", await signal_generic("R_50")))
-    app.add_handler(CommandHandler("boom", await signal_generic("BOOM1000")))
-    app.add_handler(CommandHandler("crash", await signal_generic("CRASH1000")))
+    app.add_handler(CommandHandler("signal75", make_handler("R_75")))
+    app.add_handler(CommandHandler("signal50", make_handler("R_50")))
+    app.add_handler(CommandHandler("boom", make_handler("BOOM1000")))
+    app.add_handler(CommandHandler("crash", make_handler("CRASH1000")))
     app.add_handler(CommandHandler("stopauto", stopauto))
-    # Auto job every 300s = 5 mins, first run in 60s
-    app.job_queue.run_repeating(auto_job, interval=300, first=60)
     logger.info("Godson Bot v2 Started - All features ON")
     await app.initialize(); await app.start()
+    asyncio.create_task(auto_loop())
     try: await app.bot.delete_webhook(drop_pending_updates=True)
     except Exception: pass
     await app.updater.start_polling(drop_pending_updates=True)
