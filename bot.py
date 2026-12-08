@@ -42,10 +42,11 @@ sources = {k: "fallback" for k in ASSETS}
 chat_ids = set()
 app_ref = None
 
+# PROXY FIRST - Cloudflare -> Deriv, then direct as backup
 DERIV_URLS = [
-    "wss://ws.binaryws.com/websockets/v3?app_id=1089",
+    "wss://godson-deriv-proxy.dleobassey.workers.dev",
     "wss://ws.derivws.com/websockets/v3?app_id=1089",
-    "wss://ws.deriv.com/websockets/v3?app_id=1089",
+    "wss://ws.binaryws.com/websockets/v3?app_id=1089",
 ]
 
 def deriv_thread():
@@ -54,7 +55,7 @@ def deriv_thread():
         url = DERIV_URLS[idx % len(DERIV_URLS)]
         idx += 1
         try:
-            logger.info(f"Trying Deriv: {url}")
+            logger.info(f"Trying Deriv via: {url}")
             ws = websocket.create_connection(
                 url, timeout=15,
                 header=["User-Agent: Mozilla/5.0", "Origin: https://app.deriv.com"]
