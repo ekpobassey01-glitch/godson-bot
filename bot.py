@@ -37,7 +37,7 @@ ASSETS = {
     "BOOM1000": "Boom 1000",
     "CRASH1000": "Crash 1000",
 }
-prices = {k: 1000.0 + random.uniform(100, 500) for k in ASSETS}
+prices = {k: round(1000.0 + random.uniform(100, 500), 2) for k in ASSETS}
 sources = {k: "fallback" for k in ASSETS}
 chat_ids = set()
 app_ref = None
@@ -55,7 +55,10 @@ def deriv_thread():
         idx += 1
         try:
             logger.info(f"Trying Deriv: {url}")
-            ws = websocket.create_connection(url, timeout=15)
+            ws = websocket.create_connection(
+                url, timeout=15,
+                header=["User-Agent: Mozilla/5.0", "Origin: https://app.deriv.com"]
+            )
             if DERIV_TOKEN:
                 ws.send(json.dumps({"authorize": DERIV_TOKEN}))
                 logger.info(f"Deriv auth: {ws.recv()[:120]}")
@@ -67,7 +70,7 @@ def deriv_thread():
                 if "tick" in data:
                     sym = data["tick"]["symbol"]
                     if sym in prices:
-                        prices[sym] = float(data["tick"]["quote"])
+                        prices[sym] = round(float(data["tick"]["quote"]), 2)
                         sources[sym] = "deriv-live"
         except Exception as e:
             logger.error(f"Deriv {url} failed: {e}")
@@ -76,7 +79,7 @@ def deriv_thread():
 threading.Thread(target=deriv_thread, daemon=True).start()
 
 def make_signal(symbol):
-    p = float(prices[symbol])
+    p = round(float(prices[symbol]), 2)
     if sources[symbol] == "fallback":
         p = round(p + random.uniform(-2, 2), 2)
         prices[symbol] = p
@@ -110,7 +113,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def price_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lines = ["📊 LIVE PRICES\n"]
     for sym, name in ASSETS.items():
-        lines.append(f"{name} ({sym}): {prices[sym]} - {sources[sym]}")
+        lines.append(f"{name} ({sym}): {round(float(prices[sym]), 2)} - {sources[sym]}")
     await update.message.reply_text("\n".join(lines))
 
 async def assets_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -131,7 +134,6 @@ async def stopauto(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_ids.discard(update.effective_chat.id)
     await update.message.reply_text("🛑 Auto-signals OFF. Use /start to turn back on.")
 
-# Auto-signals WITHOUT job_queue - plain asyncio loop
 async def auto_loop():
     await asyncio.sleep(60)
     counter = 0
