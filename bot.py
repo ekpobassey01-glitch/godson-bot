@@ -1,9 +1,8 @@
 """
-GODSON HONEST BOT - v3 FINAL
-No random signals. No fake prices.
-Deriv fixed: uses ws.derivws.com + ticks
-Strategy: EMA 50 + RSI 14
-Risk: 1% per trade, Reward 1:2
+GODSON HONEST BOT - v4 FINAL (520 FIXED)
+- Origin header added for Deriv / Cloudflare
+- Tries both Deriv servers
+- No random signals. No fake prices.
 """
 
 import os
@@ -11,6 +10,7 @@ import json
 import logging
 import asyncio
 import websocket
+import ssl
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
 
@@ -19,7 +19,6 @@ logger = logging.getLogger("GodsonBot")
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 DERIV_APP_ID = os.getenv("DERIV_APP_ID", "1089")
-DERIV_URL = f"wss://ws.derivws.com/websockets/v3?app_id={DERIV_APP_ID}"
 
 if not TELEGRAM_BOT_TOKEN:
     raise SystemExit("TELEGRAM_BOT_TOKEN missing in Environment Variables")
@@ -79,34 +78,48 @@ def calc_rsi(prices, period=14):
     rs = avg_gain / avg_loss
     return 100 - (100 / (1 + rs))
 
-# ---------- DERIV - FIXED ----------
+# ---------- DERIV - 520 FIXED ----------
 def get_candles(symbol, count=100):
     """Returns list of prices or None. NEVER fake price."""
-    try:
-        ws = websocket.create_connection(DERIV_URL, timeout=15)
-        req = {
-            "ticks_history": symbol,
-            "count": count,
-            "end": "latest",
-            "style": "ticks"
-        }
-        ws.send(json.dumps(req))
-        raw = ws.recv()
-        ws.close()
-        data = json.loads(raw)
+    urls = [
+        f"wss://ws.binaryws.com/websockets/v3?app_id={DERIV_APP_ID}",
+        f"wss://ws.derivws.com/websockets/v3?app_id={DERIV_APP_ID}",
+    ]
+    for url in urls:
+        try:
+            ws = websocket.create_connection(
+                url,
+                timeout=15,
+                header=[
+                    "Origin: https://app.deriv.com",
+                    "User-Agent: Mozilla/5.0",
+                ],
+                sslopt={"cert_reqs": ssl.CERT_NONE}
+            )
+            req = {
+                "ticks_history": symbol,
+                "count": count,
+                "end": "latest",
+                "style": "ticks"
+            }
+            ws.send(json.dumps(req))
+            raw = ws.recv()
+            ws.close()
+            data = json.loads(raw)
 
-        if "error" in data:
-            logger.error(f"Deriv error for {symbol}: {data['error']}")
-            return None
-        if "history" not in data or "prices" not in data["history"]:
-            logger.error(f"Deriv no history for {symbol}: {data}")
-            return None
+            if "error" in data:
+                logger.error(f"Deriv error for {symbol}: {data['error']}")
+                continue
+            if "history" not in data or "prices" not in data["history"]:
+                logger.error(f"Deriv no history for {symbol}")
+                continue
 
-        closes = [float(p) for p in data["history"]["prices"]]
-        return closes
-    except Exception as e:
-        logger.error(f"Deriv failed for {symbol}: {e}")
-        return None
+            closes = [float(p) for p in data["history"]["prices"]]
+            return closes
+        except Exception as e:
+            logger.error(f"Deriv try {url} failed for {symbol}: {e}")
+            continue
+    return None
 
 def get_live_price(symbol):
     closes = get_candles(symbol, count=2)
@@ -203,7 +216,7 @@ Risk : Reward = 1 : 2
 # ---------- TELEGRAM ----------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "👋 Godson Bot is LIVE - Honest Version v3\n\n"
+        "👋 Godson Bot is LIVE - Honest Version v4\n\n"
         "/price - Live prices\n"
         "/signal - Signal for R_100\n"
         "/assets - List all assets\n"
@@ -296,7 +309,7 @@ def main():
     if app.job_queue:
         app.job_queue.run_repeating(auto_scan_job, interval=900, first=10)
 
-    logger.info("Bot started - Honest v3")
+    logger.info("Bot started - Honest v4")
     app.run_polling(drop_pending_updates=True)
 
 if __name__ == "__main__":
