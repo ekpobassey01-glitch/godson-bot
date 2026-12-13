@@ -1,10 +1,9 @@
 """
-GODSON HONEST BOT - v2
+GODSON HONEST BOT - v3 FINAL
 No random signals. No fake prices.
-If Deriv is down, it says so. No lying.
-Strategy: EMA 50 Trend + RSI 14
+Deriv fixed: uses ws.derivws.com + ticks
+Strategy: EMA 50 + RSI 14
 Risk: 1% per trade, Reward 1:2
-Disclaimer: Not financial advice. Test on Demo first.
 """
 
 import os
@@ -12,25 +11,19 @@ import json
 import logging
 import asyncio
 import websocket
-import requests
-from collections import deque
-
 from telegram import Update
 from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
 
-# ---------- LOGGING ----------
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("GodsonBot")
 
-# ---------- ENV - NEVER HARDCODE TOKEN ----------
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 DERIV_APP_ID = os.getenv("DERIV_APP_ID", "1089")
-DERIV_URL = f"wss://ws.binaryws.com/websockets/v3?app_id={DERIV_APP_ID}"
+DERIV_URL = f"wss://ws.derivws.com/websockets/v3?app_id={DERIV_APP_ID}"
 
 if not TELEGRAM_BOT_TOKEN:
     raise SystemExit("TELEGRAM_BOT_TOKEN missing in Environment Variables")
 
-# ---------- ASSETS ----------
 ASSETS = {
     "R_10": "Volatility 10 Index",
     "R_25": "Volatility 25 Index",
@@ -54,10 +47,9 @@ ASSETS = {
     "ST100": "Step Index",
 }
 
-# Track active signals so we can send CLOSE later
 ACTIVE_SIGNALS = {}
 
-# ---------- MATH: RSI + EMA ----------
+# ---------- MATH ----------
 def calc_ema(prices, period):
     if len(prices) < period:
         return None
@@ -80,7 +72,6 @@ def calc_rsi(prices, period=14):
         else:
             gains.append(0)
             losses.append(abs(diff))
-    # Use last period
     avg_gain = sum(gains[-period:]) / period
     avg_loss = sum(losses[-period:]) / period
     if avg_loss == 0:
@@ -88,34 +79,30 @@ def calc_rsi(prices, period=14):
     rs = avg_gain / avg_loss
     return 100 - (100 / (1 + rs))
 
-# ---------- DERIV: REAL CANDLES, NO FAKE ----------
+# ---------- DERIV - FIXED ----------
 def get_candles(symbol, count=100):
-    """
-    Returns list of closing prices or None if Deriv fails.
-    NEVER returns fake random price.
-    """
+    """Returns list of prices or None. NEVER fake price."""
     try:
-        ws = websocket.create_connection(DERIV_URL, timeout=10)
+        ws = websocket.create_connection(DERIV_URL, timeout=15)
         req = {
             "ticks_history": symbol,
-            "adjust_start_time": 1,
             "count": count,
             "end": "latest",
-            "start": 1,
-            "style": "candles",
-            "granularity": 900  # 15 min candles
+            "style": "ticks"
         }
         ws.send(json.dumps(req))
-        data = json.loads(ws.recv())
+        raw = ws.recv()
         ws.close()
+        data = json.loads(raw)
 
         if "error" in data:
             logger.error(f"Deriv error for {symbol}: {data['error']}")
             return None
-        if "candles" not in data:
+        if "history" not in data or "prices" not in data["history"]:
+            logger.error(f"Deriv no history for {symbol}: {data}")
             return None
 
-        closes = [float(c["close"]) for c in data["candles"]]
+        closes = [float(p) for p in data["history"]["prices"]]
         return closes
     except Exception as e:
         logger.error(f"Deriv failed for {symbol}: {e}")
@@ -127,17 +114,13 @@ def get_live_price(symbol):
         return None
     return closes[-1]
 
-# ---------- LOT SIZE: 1% RISK ----------
+# ---------- LOT SIZE ----------
 def calc_lot(balance, entry, sl):
     distance = abs(entry - sl)
     if distance == 0:
-        return 0
-    # For Deriv synthetics, simplified: risk $ = balance * 1%
+        return 0.01
     risk_amount = balance * 0.01
-    # pip value approximation - we use distance to size it
-    # This keeps lot small when SL is wide
     lot = risk_amount / (distance * 10)
-    # Cap to safe range
     lot = max(0.01, min(lot, 5.0))
     return round(lot, 2)
 
@@ -161,7 +144,6 @@ def make_signal(symbol):
     if ema50 is None or rsi is None or prev_rsi is None:
         return None, "Not enough data. No signal."
 
-    # Volatility for SL distance: use last 20 candles range
     recent = closes[-20:]
     volatility = max(recent) - min(recent)
     if volatility == 0:
@@ -171,10 +153,8 @@ def make_signal(symbol):
         sl_dist = price * 0.002
 
     direction = None
-    # BUY: Price above EMA + RSI crossed up from oversold
     if price > ema50 and prev_rsi < 35 and rsi >= 35:
         direction = "BUY"
-    # SELL: Price below EMA + RSI crossed down from overbought
     elif price < ema50 and prev_rsi > 65 and rsi <= 65:
         direction = "SELL"
 
@@ -184,7 +164,7 @@ def make_signal(symbol):
     if direction == "BUY":
         entry = price
         sl = entry - sl_dist
-        tp = entry + (sl_dist * 2)  # 1:2
+        tp = entry + (sl_dist * 2)
     else:
         entry = price
         sl = entry + sl_dist
@@ -220,14 +200,12 @@ Risk : Reward = 1 : 2
 ⚠️ Not financial advice. Test on DEMO first. Risk only 1%.
 """
 
-# ---------- TELEGRAM COMMANDS ----------
+# ---------- TELEGRAM ----------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "👋 Godson Bot is LIVE - Honest Version v2\n\n"
+        "👋 Godson Bot is LIVE - Honest Version v3\n\n"
         "/price - Live prices\n"
         "/signal - Signal for R_100\n"
-        "/signal_R75 - Signal for R_75\n"
-        "/signal_BOOM1000 - Signal for Boom 1000\n"
         "/assets - List all assets\n"
         "/lots - How lot size works\n\n"
         "No random signals. If no setup, bot will say NO SETUP."
@@ -245,7 +223,6 @@ async def price_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("\n".join(lines))
 
 async def signal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # /signal or /signal_R75
     text = update.message.text.strip()
     sym = "R_100"
     if "_" in text:
@@ -255,16 +232,13 @@ async def signal_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if sym not in ASSETS:
         await update.message.reply_text(f"Unknown symbol {sym}. Use /assets to see list.")
         return
-
     await update.message.reply_text(f"Checking {ASSETS[sym]}... please wait 5 secs...")
     sig, err = make_signal(sym)
     if err:
         await update.message.reply_text(f"⏸️ {err}")
         return
-
-    # Save for close tracking
     ACTIVE_SIGNALS[sym] = sig
-    await update.message.reply_text(format_signal_msg(sig), parse_mode="Markdown")
+    await update.message.reply_text(format_signal_msg(sig))
 
 async def assets_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     txt = "Assets:\n" + "\n".join([f"{k} - {v}" for k, v in ASSETS.items()])
@@ -284,10 +258,7 @@ async def lots_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def auto_signals(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("Auto signals ON - Every 15 min I will scan R_75, R_100, BOOM1000, CRASH1000. Use /signal for instant check.")
 
-# ---------- AUTO SCAN JOB (Every 15 mins) ----------
 async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
-    # This runs in background, sends to all chats that started bot
-    # For now, we scan and log. Telegram channel sending needs CHAT_ID env
     chat_id = os.getenv("TELEGRAM_CHANNEL_ID", "")
     if not chat_id:
         return
@@ -300,19 +271,15 @@ async def auto_scan_job(context: ContextTypes.DEFAULT_TYPE):
                 logger.error(f"Auto send failed: {e}")
         await asyncio.sleep(2)
 
-# ---------- MAIN ----------
 def main():
     app = ApplicationBuilder().token(TELEGRAM_BOT_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("price", price_cmd))
     app.add_handler(CommandHandler("signal", signal_cmd))
-    app.add_handler(CommandHandler("signal_R75", signal_cmd))
-    app.add_handler(CommandHandler("signal_R100", signal_cmd))
     app.add_handler(CommandHandler("assets", assets_cmd))
     app.add_handler(CommandHandler("lots", lots_cmd))
     app.add_handler(CommandHandler("auto", auto_signals))
 
-    # Keep-alive for Railway/Render - simple HTTP server
     try:
         from http.server import HTTPServer, BaseHTTPRequestHandler
         import threading
@@ -326,11 +293,10 @@ def main():
     except Exception as e:
         logger.error(f"Keep-alive failed: {e}")
 
-    # Job queue for auto scan every 15 mins
     if app.job_queue:
         app.job_queue.run_repeating(auto_scan_job, interval=900, first=10)
 
-    logger.info("Bot started - Honest v2")
+    logger.info("Bot started - Honest v3")
     app.run_polling(drop_pending_updates=True)
 
 if __name__ == "__main__":
